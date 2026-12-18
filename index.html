@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Média Escolar — Painel de Acompanhamento</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+
+<div class="app-shell">
+
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo"><i class="bi">M</i></div>
+      <div>
+        <div class="brand-title">Média</div>
+        <div class="brand-sub">ESCOLAR</div>
+      </div>
+    </div>
+
+    <div class="nav-label">NAVEGAÇÃO</div>
+    <nav class="nav flex-column gap-1">
+      <a class="nav-link active" href="#" data-view="visao-geral">
+        <span class="nav-ico">▦</span> Visão geral
+      </a>
+      <a class="nav-link" href="#" data-view="registros">
+        <span class="nav-ico">▤</span> Registros
+        <span class="nav-count" id="nav-count">0</span>
+      </a>
+      <a class="nav-link" href="#" data-view="relatorios">
+        <span class="nav-ico">▥</span> Relatórios
+      </a>
+    </nav>
+  </aside>
+
+  <!-- Main content -->
+  <main class="main">
+    <div class="topbar">
+      <div class="d-flex align-items-center gap-2">
+        <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-toggle-sidebar" title="Mostrar/ocultar menu">☰</button>
+        <div class="eyebrow">PAINEL DE ACOMPANHAMENTO</div>
+      </div>
+      <div class="d-flex align-items-center gap-2">
+        <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-backup" data-bs-toggle="modal" data-bs-target="#backup-modal">Backup e restauração</button>
+        <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-toggle-theme" title="Alternar tema claro/escuro">🌙</button>
+        <div class="ano-badge">Ano letivo <span id="ano-letivo">2026</span></div>
+      </div>
+    </div>
+    <h1 class="page-title">Acompanhe o percurso da turma.</h1>
+
+    <!-- Card resumo + taxa de aprovação -->
+    <div class="card panel-card mb-3">
+      <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
+        <div>
+          <div class="label-muted">VISÃO GERAL</div>
+          <div class="panel-greeting">Olá, professor(a). Tudo em ordem por aqui?</div>
+          <div class="text-muted small">Use os registros abaixo para tomar decisões pedagógicas com mais segurança.</div>
+        </div>
+        <div class="text-end">
+          <div class="label-muted">Taxa de aprovação</div>
+          <div class="taxa-aprovacao" id="stat-taxa">0%</div>
+          <div class="text-muted small"><span id="stat-aprovados-de">0 de 0 alunos</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cards de estatísticas -->
+    <div class="row g-3 mb-3">
+      <div class="col-6 col-lg-3">
+        <div class="card stat-card">
+          <div class="stat-icon bg-blue">👥</div>
+          <div class="stat-label">Alunos registrados</div>
+          <div class="stat-value" id="stat-total">0</div>
+          <div class="stat-foot">nos filtros atuais</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card stat-card">
+          <div class="stat-icon bg-green">✓</div>
+          <div class="stat-label">Aprovados</div>
+          <div class="stat-value" id="stat-aprovados">0</div>
+          <div class="stat-foot"><span id="stat-aprovados-pct">0%</span> do grupo</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card stat-card">
+          <div class="stat-icon bg-orange">📊</div>
+          <div class="stat-label">Média geral</div>
+          <div class="stat-value" id="stat-media">0,00</div>
+          <div class="stat-foot">cálculo ponderado</div>
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card stat-card">
+          <div class="stat-icon bg-pink">🎓</div>
+          <div class="stat-label">Fizeram EAC</div>
+          <div class="stat-value" id="stat-eac">0</div>
+          <div class="stat-foot"><span id="stat-eac-de">de 0 alunos</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Novo registro + Resultados -->
+    <div class="row g-3">
+      <div class="col-lg-4">
+        <div class="card form-card" id="form-card">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <div class="label-muted">NOVO REGISTRO</div>
+            <button type="button" class="btn-close small" id="btn-close-form" title="Fechar"></button>
+          </div>
+          <h5 class="mb-3" id="form-title">Cadastrar aluno</h5>
+
+          <form id="form-aluno">
+            <input type="hidden" id="aluno-id">
+
+            <div class="mb-3">
+              <label class="form-label">Matéria</label>
+              <input type="text" class="form-control" id="f-materia" placeholder="Ex.: História" required>
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label">Nome do aluno</label>
+              <input type="text" class="form-control" id="f-nome" placeholder="Ex.: Maria Silva" required>
+            </div>
+
+            <div class="form-fields-row mb-3">
+              <div class="form-field">
+                <label class="form-field-label" for="f-turma">Turma</label>
+                <input type="text" class="form-control" id="f-turma" placeholder="Ex.: 60" required>
+              </div>
+              <div class="form-field">
+                <label class="form-field-label" for="f-numero-chamada">Nº chamada</label>
+                <input type="number" class="form-control" id="f-numero-chamada" placeholder="Ex.: 25" min="1" required aria-label="Número de chamada do aluno">
+              </div>
+              <div class="form-field">
+                <label class="form-field-label" for="f-media-minima">Média mínima</label>
+                <input type="number" min="6" max="10" step="0.1" class="form-control media-min-input" id="f-media-minima" value="6.0" required aria-label="Média mínima para aprovação, de 6 a 10">
+              </div>
+            </div>
+            <div class="form-field-help mb-3">O aluno precisa atingir essa média para passar.</div>
+
+            <div class="mb-2">
+              <div class="d-flex justify-content-between">
+                <label class="form-label">Notas anuais</label>
+                <span class="small text-muted">pesos 3 · 3 · 4</span>
+              </div>
+              <div class="row g-2">
+                <div class="col-4">
+                  <input type="number" step="0.1" min="0" max="10" class="form-control text-center" id="f-nota1" placeholder="0,0">
+                  <div class="text-center small text-muted mt-1">peso 3</div>
+                </div>
+                <div class="col-4">
+                  <input type="number" step="0.1" min="0" max="10" class="form-control text-center" id="f-nota2" placeholder="0,0">
+                  <div class="text-center small text-muted mt-1">peso 3</div>
+                </div>
+                <div class="col-4">
+                  <input type="number" step="0.1" min="0" max="10" class="form-control text-center" id="f-nota3" placeholder="0,0">
+                  <div class="text-center small text-muted mt-1">peso 4</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-check mt-3 mb-3 eac-check">
+              <input class="form-check-input" type="checkbox" id="f-participou-eac">
+              <label class="form-check-label" for="f-participou-eac">Participou da EAC</label>
+              <div class="small text-muted">Marque se o aluno realizou a prova.</div>
+              <input type="number" step="0.1" min="0" max="10" class="form-control mt-2 d-none" id="f-nota-eac" placeholder="Nota da EAC">
+            </div>
+
+            <div class="mb-3">
+              <label class="form-label">Parecer / Situação</label>
+              <select class="form-select" id="f-parecer">
+                <option value="">Sem parecer</option>
+              </select>
+              <input type="text" class="form-control mt-2" id="f-data-situacao" placeholder="Data (ex.: 07/04/26) — opcional">
+              <div class="small text-muted mt-1">Selecione uma classificação e, se aplicável, informe a data de transferência ou matrícula.</div>
+            </div>
+
+            <button type="submit" class="btn btn-dark-navy w-100" id="btn-salvar">
+              <span id="btn-salvar-icon">+</span> <span id="btn-salvar-texto">Salvar aluno</span>
+            </button>
+            <div class="text-center small text-muted mt-2">A média será calculada automaticamente ao salvar.</div>
+          </form>
+        </div>
+      </div>
+
+      <div class="col-lg-8">
+        <div class="card results-card">
+          <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+            <div class="label-muted">ACOMPANHAMENTO</div>
+            <div class="d-flex gap-2">
+              <button class="btn btn-outline-dark-navy btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#import-modal">Importar planilha</button>
+              <button class="btn btn-outline-danger btn-sm btn-apagar-tudo" id="btn-apagar-tudo">
+                <svg class="icon-lixeira" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                  <path d="M4.5 7h15M9 7V4.8h6V7m-8.5 0 .8 12.2h9.4L17.5 7M10 10.5v5.5m4-5.5v5.5" />
+                </svg>
+                Apagar tudo
+              </button>
+              <button class="btn btn-outline-dark-navy btn-sm" id="btn-exportar-pdf">⭳ Exportar PDF</button>
+            </div>
+          </div>
+          <h5 class="mb-3">Resultados dos alunos</h5>
+
+          <div class="d-flex flex-wrap gap-2 mb-2">
+            <input type="text" class="form-control flex-grow-1" id="busca" placeholder="Buscar por nome...">
+            <select class="form-select w-auto" id="filtro-materia">
+              <option value="">Todas as matérias</option>
+            </select>
+            <select class="form-select w-auto" id="filtro-turma">
+              <option value="">Todas as turmas</option>
+            </select>
+            <select class="form-select w-auto" id="filtro-categoria" aria-label="Filtrar por categoria">
+              <option value="">Todas as categorias</option>
+              <option value="eac">EAC / recuperação</option>
+              <option value="parecer">Com parecer</option>
+              <option value="transferidos">Transferidos</option>
+              <option value="matriculados">Matriculados</option>
+            </select>
+            <button class="btn btn-dark-navy text-nowrap" id="btn-filtrar">Filtrar</button>
+          </div>
+
+          <div class="d-flex align-items-center gap-2 flex-wrap mb-2 selection-toolbar">
+            <label class="d-flex align-items-center gap-2 mb-0">
+              <input class="form-check-input m-0" type="checkbox" id="selecionar-todos">
+              <span>Selecionar todos os resultados</span>
+            </label>
+            <span class="text-muted" id="contagem-selecionados">0 selecionados</span>
+            <button type="button" class="btn btn-link btn-sm p-0" id="limpar-selecao" disabled>Limpar seleção</button>
+          </div>
+          <div class="small text-muted mb-2">Com marcações, o PDF inclui apenas os alunos selecionados; sem marcações, usa os filtros.</div>
+          <div class="small text-muted mb-2"><span id="contagem-resultado">0 alunos encontrados</span></div>
+
+          <div id="grupos-materia"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="modal fade" id="import-modal" tabindex="-1" aria-labelledby="import-modal-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-xl">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="import-modal-title">Importar notas por planilha</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-2">
+          Use uma linha para cada combinação de aluno, turma, chamada e matéria.
+          A planilha pode ser CSV ou Excel (.xlsx).
+        </p>
+        <a class="small" href="/api/importacao/modelo.csv">Baixar modelo CSV</a>
+        <div class="small text-muted mt-2">
+          Colunas obrigatórias: <code>turma</code>, <code>numero_chamada</code>,
+          <code>nome</code> e <code>materia</code>. As notas são opcionais;
+          células vazias preservam os valores existentes. Informe 0 para deixar
+          uma nota como pendente. Se a chamada ainda não existir, o aluno e o
+          registro serão criados.
+        </div>
+        <div class="small text-muted mt-2 mb-3">
+          Exemplo: turma 60, chamada 25, nome Ana Silva, matéria História.
+          Para importar várias matérias do aluno, use uma linha para cada matéria.
+        </div>
+
+        <label class="form-label" for="import-file">Arquivo CSV ou Excel (.xlsx), até 8 MB</label>
+        <input class="form-control" type="file" id="import-file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        <button type="button" class="btn btn-dark-navy mt-3" id="btn-validar-importacao">Validar e mostrar prévia</button>
+        <div class="small mt-3" id="import-status" role="status" aria-live="polite"></div>
+
+        <div class="d-none mt-3" id="import-preview">
+          <div class="alert alert-secondary py-2 mb-3" id="import-summary"></div>
+          <div class="d-none mb-3" id="import-errors-wrap">
+            <div class="fw-semibold text-danger small mb-1">Corrija estes problemas e valide novamente:</div>
+            <ul class="import-errors small text-danger mb-0" id="import-errors"></ul>
+          </div>
+          <div class="d-none" id="import-items-wrap">
+            <div class="small text-muted mb-1" id="import-items-count"></div>
+            <div class="table-responsive import-table-wrap">
+              <table class="table table-sm align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Linha</th>
+                    <th>Turma</th>
+                    <th>Chamada</th>
+                    <th>Aluno</th>
+                    <th>Matéria</th>
+                    <th>Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="import-items"></tbody>
+              </table>
+            </div>
+          </div>
+          <button type="button" class="btn btn-dark-navy mt-3" id="btn-aplicar-importacao" disabled>
+            Criar backup e importar
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="backup-modal" tabindex="-1" aria-labelledby="backup-modal-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="backup-modal-title">Backup e restauração</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted">As cópias ficam armazenadas localmente em <code>data/backups</code>. Antes de restaurar, o banco atual também será salvo.</p>
+        <button type="button" class="btn btn-dark-navy w-100 mb-3" id="btn-criar-backup">Criar cópia de segurança</button>
+        <label class="form-label" for="backup-select">Cópias disponíveis</label>
+        <div class="d-flex gap-2">
+          <select class="form-select" id="backup-select">
+            <option value="">Carregando cópias...</option>
+          </select>
+          <button type="button" class="btn btn-outline-dark-navy" id="btn-atualizar-backups" title="Atualizar lista" aria-label="Atualizar lista">↻</button>
+        </div>
+        <button type="button" class="btn btn-outline-danger w-100 mt-3" id="btn-restaurar-backup" disabled>Restaurar cópia selecionada</button>
+        <div class="small mt-3" id="backup-status" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

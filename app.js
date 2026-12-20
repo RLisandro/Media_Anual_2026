@@ -14,6 +14,12 @@ let editandoId = null;
 const alunosSelecionados = new Set();
 let idsVisiveis = [];
 let previaImportacao = null;
+let buscaDebounce = null;
+let alunosRequestId = 0;
+let estatisticasRequestId = 0;
+const eacNaoRealizaramDisponiveis = new Set();
+let listaEacSalva = [];
+let erroListaEacSalva = false;
 
 // ---------------------------------------------------------------
 // Inicialização
@@ -26,13 +32,31 @@ document.addEventListener("DOMContentLoaded", () => {
   el("form-aluno").addEventListener("submit", salvarAluno);
   el("f-numero-chamada").addEventListener("blur", preencherNomePelaChamada);
   el("f-turma").addEventListener("change", preencherNomePelaChamada);
-  el("btn-filtrar").addEventListener("click", carregarTudo);
-  el("busca").addEventListener("keydown", (e) => { if (e.key === "Enter") carregarTudo(); });
+  el("btn-filtrar").addEventListener("click", carregarFiltrosImediatamente);
+  el("busca").addEventListener("input", () => {
+    clearTimeout(buscaDebounce);
+    buscaDebounce = setTimeout(carregarTudo, 250);
+  });
+  el("busca").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") carregarFiltrosImediatamente();
+  });
   el("filtro-materia").addEventListener("change", carregarTudo);
   el("filtro-turma").addEventListener("change", carregarTudo);
-  el("filtro-categoria").addEventListener("change", carregarTudo);
+  el("filtro-situacao").addEventListener("change", carregarTudo);
+  el("filtro-categoria").addEventListener("change", () => {
+    eacNaoRealizaramDisponiveis.clear();
+    carregarTudo();
+  });
   el("selecionar-todos").addEventListener("change", selecionarTodosVisiveis);
   el("limpar-selecao").addEventListener("click", limparSelecao);
+  el("btn-salvar-lista-eac").addEventListener("click", salvarListaEac);
+  el("btn-pdf-lista-eac").addEventListener("click", baixarPdfListaEac);
+  el("btn-limpar-lista-eac").addEventListener("click", limparListaEacSalva);
+  el("form-edicao-lote").addEventListener("submit", editarSelecionadosEmLote);
+  el("edicao-lote-modal").addEventListener("show.bs.modal", () => {
+    el("edicao-lote-contagem").textContent = alunosSelecionados.size;
+    definirStatusEdicaoLote("");
+  });
   el("f-participou-eac").addEventListener("change", (e) => {
     el("f-nota-eac").classList.toggle("d-none", !e.target.checked);
   });
@@ -50,6 +74,7 @@ document.addEventListener("DOMContentLoaded", () => {
     el("import-file").value = "";
     limparPreviaImportacao();
   });
+  carregarListaEacSalva();
   el("btn-toggle-sidebar").addEventListener("click", () => {
     document.querySelector(".app-shell").classList.toggle("sidebar-hidden");
   });
@@ -70,6 +95,12 @@ document.addEventListener("DOMContentLoaded", () => {
 function carregarTudo() {
   carregarEstatisticas();
   carregarAlunos();
+}
+
+function carregarFiltrosImediatamente() {
+  clearTimeout(buscaDebounce);
+  buscaDebounce = null;
+  carregarTudo();
 }
 
 // ---------------------------------------------------------------
@@ -354,10 +385,12 @@ function parametrosFiltro() {
   const busca = el("busca").value.trim();
   const materia = el("filtro-materia").value;
   const turma = el("filtro-turma").value;
+  const situacao = el("filtro-situacao").value;
   const categoria = el("filtro-categoria").value;
   if (busca) params.set("busca", busca);
   if (materia) params.set("materia", materia);
   if (turma) params.set("turma", turma);
+  if (situacao) params.set("situacao", situacao);
   if (categoria) params.set("categoria", categoria);
   return params;
 }
@@ -366,8 +399,10 @@ function parametrosFiltro() {
 // Estatísticas (cards do topo)
 // ---------------------------------------------------------------
 async function carregarEstatisticas() {
+  const requestId = ++estatisticasRequestId;
   const params = parametrosFiltro();
   const stats = await fetch(`${API}/estatisticas?${params}`).then((r) => r.json());
+  if (requestId !== estatisticasRequestId) return;
 
   el("stat-total").textContent = stats.total_alunos;
   el("stat-aprovados").textContent = stats.aprovados;
@@ -386,15 +421,21 @@ async function carregarEstatisticas() {
 // Lista de alunos agrupada por matéria
 // ---------------------------------------------------------------
 async function carregarAlunos() {
+  const requestId = ++alunosRequestId;
   const params = parametrosFiltro();
   const alunos = await fetch(`${API}/alunos?${params}`).then((r) => r.json());
+  if (requestId !== alunosRequestId) return;
   idsVisiveis = alunos.map((aluno) => aluno.id);
+  if (el("filtro-categoria").value === "eac_pendentes") {
+    alunos.forEach((aluno) => eacNaoRealizaramDisponiveis.add(aluno.id));
+  }
 
   el("contagem-resultado").textContent = `${alunos.length} aluno${alunos.length === 1 ? "" : "s"} encontrado${alunos.length === 1 ? "" : "s"}`;
 
   const container = el("grupos-materia");
   container.innerHTML = "";
   atualizarControlesSelecao();
+  atualizarControlesListaEac();
 
   if (alunos.length === 0) {
     container.innerHTML = `<div class="vazio-msg">Nenhum aluno encontrado para os filtros selecionados.</div>`;
@@ -429,6 +470,7 @@ function atualizarControlesSelecao() {
   const quantidade = alunosSelecionados.size;
   el("contagem-selecionados").textContent = `${quantidade} selecionado${quantidade === 1 ? "" : "s"}`;
   el("limpar-selecao").disabled = quantidade === 0;
+  el("btn-edicao-lote").disabled = quantidade === 0;
 
   const selecionadosVisiveis = idsVisiveis.filter((id) => alunosSelecionados.has(id)).length;
   const selecionarTodos = el("selecionar-todos");
@@ -439,6 +481,7 @@ function atualizarControlesSelecao() {
   document.querySelectorAll(".aluno-select").forEach((checkbox) => {
     checkbox.checked = alunosSelecionados.has(Number(checkbox.dataset.alunoId));
   });
+  atualizarControlesListaEac();
 }
 
 function selecionarTodosVisiveis(evento) {
@@ -455,6 +498,182 @@ function selecionarTodosVisiveis(evento) {
 function limparSelecao() {
   alunosSelecionados.clear();
   atualizarControlesSelecao();
+}
+
+function atualizarControlesListaEac() {
+  const categoriaSemEac = el("filtro-categoria").value === "eac_pendentes";
+  const totalSalvo = listaEacSalva.length;
+  const selecionadosEac = Array.from(alunosSelecionados)
+    .filter((id) => eacNaoRealizaramDisponiveis.has(id)).length;
+  const controles = el("eac-lista-controles");
+  const visivel = categoriaSemEac || totalSalvo > 0 || erroListaEacSalva;
+
+  controles.classList.toggle("d-none", !visivel);
+  controles.classList.toggle("d-flex", visivel);
+  el("eac-lista-total").textContent = totalSalvo;
+  el("btn-salvar-lista-eac").classList.toggle("d-none", !categoriaSemEac);
+  el("btn-salvar-lista-eac").disabled = selecionadosEac === 0;
+  el("eac-lista-aviso-substituicao").classList.toggle(
+    "d-none",
+    !categoriaSemEac || totalSalvo === 0,
+  );
+  el("btn-pdf-lista-eac").disabled = totalSalvo === 0;
+  el("btn-limpar-lista-eac").disabled = totalSalvo === 0;
+  el("eac-lista-detalhes").classList.toggle("d-none", totalSalvo === 0);
+}
+
+function definirStatusListaEac(mensagem, erro = false) {
+  const status = el("eac-lista-status");
+  status.textContent = mensagem;
+  status.className = `small ${erro ? "text-danger" : "text-success"}`;
+}
+
+async function carregarListaEacSalva() {
+  try {
+    const response = await fetch(`${API}/eac/lista-salva`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.erro || "Não foi possível carregar a lista salva.");
+
+    listaEacSalva = result.alunos;
+    erroListaEacSalva = false;
+    const nomes = el("eac-lista-alunos");
+    nomes.replaceChildren();
+    listaEacSalva.forEach((aluno) => {
+      const item = document.createElement("li");
+      item.textContent =
+        `Turma ${aluno.turma} · Chamada ${aluno.numero_chamada ?? "—"} · ` +
+        `${aluno.nome} — ${aluno.materia}`;
+      nomes.appendChild(item);
+    });
+    atualizarControlesListaEac();
+    definirStatusListaEac("");
+  } catch (error) {
+    erroListaEacSalva = true;
+    atualizarControlesListaEac();
+    definirStatusListaEac(error.message, true);
+  }
+}
+
+async function salvarListaEac() {
+  const ids = Array.from(alunosSelecionados)
+    .filter((id) => eacNaoRealizaramDisponiveis.has(id));
+  if (ids.length === 0) {
+    definirStatusListaEac("Selecione alunos na categoria de EAC pendente antes de salvar.", true);
+    return;
+  }
+  if (
+    listaEacSalva.length > 0 &&
+    !confirm(`A lista salva atual (${listaEacSalva.length} registro(s)) será substituída. Deseja continuar?`)
+  ) {
+    return;
+  }
+
+  const button = el("btn-salvar-lista-eac");
+  button.disabled = true;
+  try {
+    const response = await fetch(`${API}/eac/lista-salva`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.erro || "Não foi possível salvar a lista.");
+
+    alunosSelecionados.clear();
+    atualizarControlesSelecao();
+    await carregarListaEacSalva();
+    definirStatusListaEac(`Lista salva com ${result.total} registro(s).`);
+  } catch (error) {
+    definirStatusListaEac(error.message, true);
+  } finally {
+    atualizarControlesListaEac();
+  }
+}
+
+function baixarPdfListaEac() {
+  window.open(`${API}/export/pdf?categoria=eac_lista_salva`, "_blank");
+}
+
+async function limparListaEacSalva() {
+  if (!confirm("Deseja limpar a lista salva de EAC?")) return;
+  const button = el("btn-limpar-lista-eac");
+  button.disabled = true;
+  try {
+    const response = await fetch(`${API}/eac/lista-salva`, { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.erro || "Não foi possível limpar a lista salva.");
+    await carregarListaEacSalva();
+    const mensagem = `Lista removida (${result.removidos} registro(s)).`;
+    definirStatusListaEac(mensagem);
+    if (el("filtro-categoria").value !== "eac_pendentes") alert(mensagem);
+  } catch (error) {
+    definirStatusListaEac(error.message, true);
+  } finally {
+    button.disabled = listaEacSalva.length === 0;
+  }
+}
+
+function definirStatusEdicaoLote(mensagem, erro = false) {
+  const status = el("edicao-lote-status");
+  status.textContent = mensagem;
+  status.className = `small mt-3 ${erro ? "text-danger" : "text-success"}`;
+}
+
+async function editarSelecionadosEmLote(evento) {
+  evento.preventDefault();
+  const payload = { ids: Array.from(alunosSelecionados) };
+
+  ["nota1", "nota2", "nota3"].forEach((campo) => {
+    const valor = el(`lote-${campo}`).value;
+    if (valor !== "") payload[campo] = Number(valor);
+  });
+
+  const participouEac = el("lote-participou-eac").value;
+  if (participouEac) payload.participou_eac = participouEac === "sim";
+  const notaEac = el("lote-nota-eac").value;
+  if (notaEac !== "") payload.nota_eac = Number(notaEac);
+
+  if (payload.ids.length === 0) {
+    definirStatusEdicaoLote("Selecione pelo menos um registro.", true);
+    return;
+  }
+  if (
+    participouEac === "nao" &&
+    Object.prototype.hasOwnProperty.call(payload, "nota_eac")
+  ) {
+    definirStatusEdicaoLote("Remova a nota EAC para marcar que não participaram.", true);
+    return;
+  }
+  if (
+    !["nota1", "nota2", "nota3", "participou_eac", "nota_eac"]
+      .some((campo) => Object.prototype.hasOwnProperty.call(payload, campo))
+  ) {
+    definirStatusEdicaoLote("Preencha uma nota ou escolha uma atualização de EAC.", true);
+    return;
+  }
+
+  const button = el("btn-aplicar-edicao-lote");
+  button.disabled = true;
+  try {
+    const response = await fetch(`${API}/alunos/edicao-lote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.erro || "Não foi possível aplicar as alterações.");
+
+    bootstrap.Modal.getOrCreateInstance(el("edicao-lote-modal")).hide();
+    el("form-edicao-lote").reset();
+    alunosSelecionados.clear();
+    atualizarControlesSelecao();
+    carregarTudo();
+    alert(`${result.atualizados} registro(s) atualizado(s).`);
+  } catch (error) {
+    definirStatusEdicaoLote(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function classeParecer(p) {
@@ -485,6 +704,13 @@ function renderAluno(a) {
           texto: `Reprovado — média final ${fmt(a.media_final)}; faltam ${fmt(a.pontos_faltantes)} para atingir ${fmt(a.media_minima)}`,
           classe: "reprovado",
         };
+  const resumoEac = a.participou_eac && a.nota_eac
+    ? `<span class="eac-badge">EAC ${fmt(a.nota_eac)}</span>`
+    : a.eac_pendente
+      ? '<span class="text-warning">EAC pendente</span>'
+      : !a.participou_eac && el("filtro-categoria").value === "eac_pendentes"
+        ? '<span class="text-warning">EAC não realizada</span>'
+        : "";
   const div = document.createElement("div");
   div.className = "aluno-item";
   div.innerHTML = `
@@ -498,7 +724,7 @@ function renderAluno(a) {
       </div>
       <div class="aluno-notas">
         Turma ${escapeHtml(a.turma)} · Chamada ${escapeHtml(a.numero_chamada ?? "—")} · Notas ${notaOuTraco(a.nota1)} · ${notaOuTraco(a.nota2)} · ${notaOuTraco(a.nota3)}
-        ${a.eac_pendente ? ' · <span class="text-warning">EAC pendente</span>' : (a.participou_eac && a.nota_eac ? ` · <span class="eac-badge">EAC ${fmt(a.nota_eac)}</span>` : "")}
+        ${resumoEac ? ` · ${resumoEac}` : ""}
         ${a.parecer ? ` <span class="parecer-badge ${classeParecer(a.parecer)}">${escapeHtml(a.parecer)}${a.data_situacao ? ` em ${escapeHtml(a.data_situacao)}` : ""}</span>` : ""}
       </div>
     </div>
@@ -687,11 +913,10 @@ async function excluirAluno(a) {
 }
 
 function exportarPdf() {
-  const params = new URLSearchParams();
-  if (alunosSelecionados.size > 0) {
+  const params = parametrosFiltro();
+  const exportarTodosFiltrados = el("filtro-categoria").value === "eac_reprovados";
+  if (alunosSelecionados.size > 0 && !exportarTodosFiltrados) {
     alunosSelecionados.forEach((id) => params.append("id", id));
-  } else {
-    parametrosFiltro().forEach((valor, chave) => params.set(chave, valor));
   }
   window.open(`${API}/export/pdf?${params}`, "_blank");
 }

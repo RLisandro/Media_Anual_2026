@@ -136,7 +136,7 @@ media_escolar/
 
 | Método | Rota                        | Descrição                                   |
 |--------|-----------------------------|----------------------------------------------|
-| GET    | `/api/alunos`                | Lista alunos (filtros: `busca`, `materia`, `turma`, `categoria`: `eac`, `parecer`, `transferidos` ou `matriculados`) |
+| GET    | `/api/alunos`                | Lista alunos (filtros: `busca`, `materia`, `turma`, `situacao`: `Aprovado`, `Reprovado` ou `Incompleto`, e `categoria`: EAC, parecer, transferidos ou matriculados) |
 | GET    | `/api/estudantes?turma=60&numero_chamada=1` | Localiza aluno pelo número de chamada |
 | GET    | `/api/backups`                | Lista as cópias de segurança locais       |
 | POST   | `/api/backups`                | Cria uma cópia de segurança                |
@@ -146,23 +146,29 @@ media_escolar/
 | POST   | `/api/importacao/aplicar`     | Cria backup e aplica a planilha validada    |
 | POST   | `/api/alunos`                 | Cria registro por aluno, matéria, turma e número de chamada |
 | PUT    | `/api/alunos/<id>`            | Atualiza um registro acadêmico              |
+| POST   | `/api/alunos/edicao-lote`      | Atualiza notas e participação na EAC dos registros selecionados, atomicamente |
 | PUT    | `/api/alunos/<id>/eac`        | Lança a nota da EAC                          |
+| GET/PUT/DELETE | `/api/eac/lista-salva` | Consulta, salva ou limpa a lista de EAC selecionada |
 | DELETE | `/api/alunos/<id>`            | Exclui um aluno                              |
 | GET    | `/api/estatisticas`           | Dados dos cards do topo (aprovação, médias…) |
 | GET    | `/api/materias` / `/api/turmas` | Valores distintos para os filtros           |
-| GET    | `/api/export/pdf`             | Gera PDF filtrado; aceita IDs repetidos em `id` para exportar somente alunos selecionados |
+| GET    | `/api/export/pdf`             | Gera PDF com os mesmos filtros de busca/lista; aceita IDs repetidos em `id` para restringir aos alunos selecionados |
 
 ## Funcionalidades implementadas
 
 - Perfil central do aluno compartilhado por matérias, com turma e número de chamada
 - Registros acadêmicos independentes por matéria, turma e número de chamada
 - Cadastro e edição de notas trimestrais e média mínima
+- Edição em lote das notas trimestrais e participação/nota da EAC dos alunos selecionados; campos vazios preservam os valores existentes e as alterações são aplicadas em uma única transação
 - Cálculo automático da média anual com os pesos 3/3/4
 - Marcação de "Participou da EAC" com lançamento de nota e recálculo da situação
 - Exibição da média final considerando a maior entre a nota do 3º trimestre e a EAC; mostra aprovação ou, se reprovado, a nota final e quantos pontos faltam para a média mínima
-- Lista de resultados agrupada por matéria, com busca por nome e filtros de turma, EAC/recuperação, parecer, transferidos e matriculados
+- Lista de resultados agrupada por matéria, com busca automática por nome (com debounce) e filtros combináveis de turma, matéria, situação (Aprovado/Reprovado/Notas pendentes) e categorias de EAC/parecer
+- Categoria de alunos que não realizaram a EAC, incluindo situações anuais incompletas; filtros de matéria, turma e situação restringem a lista e o PDF inclui a situação anual
+- Seleção de alunos sem EAC, com lista salva no banco, opção de substituir/limpar a seleção e PDF baixável por turma mesmo depois que os dados acadêmicos mudarem
 - Cards do painel: alunos registrados, aprovados, média geral, taxa de aprovação, alunos que fizeram EAC
 - Seleção individual ou em lote dos alunos visíveis; o PDF exporta os selecionados, ou, sem seleção, os resultados filtrados (inclui notas de EAC, situação, parecer e data da situação)
+- Relatório em PDF de alunos reprovados após realizar a EAC, organizado por turma
 - Importação de planilhas CSV/XLSX com prévia, validação por linha, atualização de registros existentes e backup automático antes de aplicar
 - **Edição e exclusão de registros** — o botão 🗑 na lista de resultados exclui o aluno (com confirmação)
 - **Classificação por parecer** — um seletor no formulário (não é texto livre) com as opções
@@ -173,5 +179,4 @@ media_escolar/
 ## Possíveis próximos passos
 
 - Autenticação por professor/turma
-- Edição em lote (importar uma planilha de notas)
 - Gráficos de desempenho por turma

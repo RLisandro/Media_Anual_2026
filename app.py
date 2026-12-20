@@ -51,6 +51,7 @@ SELECT r.id, r.turma_aluno_id, t.aluno_id, a.nome, t.turma, t.numero_chamada,
 
 MEDIA_MINIMA_MIN = 6.0
 MEDIA_MINIMA_MAX = 10.0
+SITUACOES_VALIDAS = {"Aprovado", "Reprovado", "Incompleto"}
 
 
 # ----------------------------------------------------------------------
@@ -124,7 +125,12 @@ def row_to_dict(row: sqlite3.Row) -> dict:
 def adicionar_filtro_categoria(sql: str, params: list, categoria: str) -> str:
     filtros = {
         "eac": ("r.participou_eac = 1", []),
-        "parecer": ("r.parecer IS NOT NULL AND TRIM(r.parecer) <> ''", []),
+        "eac_reprovados": ("r.participou_eac = 1", []),
+        "eac_pendentes": ("r.participou_eac = 0", []),
+        "parecer": (
+            "r.parecer IN (?, ?, ?, ?)",
+            ["Satisfatório", "Parcialmente satisfatório", "Insatisfatório", "Parecer"],
+        ),
         "transferidos": ("r.parecer = ?", ["Aluno(a) transferido(a)"]),
         "matriculados": ("r.parecer = ?", ["Matriculado(a)"]),
     }
@@ -136,6 +142,27 @@ def adicionar_filtro_categoria(sql: str, params: list, categoria: str) -> str:
     condicao, valores = filtros[categoria]
     params.extend(valores)
     return f"{sql} AND {condicao}"
+
+
+def filtrar_resultados_categoria(alunos: list, categoria: str) -> list:
+    if categoria == "eac_reprovados":
+        return [
+            aluno for aluno in alunos
+            if aluno["participou_eac"]
+            and aluno["completo"]
+            and aluno["situacao"] == "Reprovado"
+        ]
+    if categoria == "eac_pendentes":
+        return [aluno for aluno in alunos if not aluno["participou_eac"]]
+    return alunos
+
+
+def filtrar_resultados_situacao(alunos: list, situacao: str) -> list:
+    if not situacao:
+        return alunos
+    if situacao not in SITUACOES_VALIDAS:
+        raise ValueError("Situação inválida.")
+    return [aluno for aluno in alunos if aluno["situacao"] == situacao]
 
 
 # ----------------------------------------------------------------------
@@ -393,6 +420,7 @@ def listar_alunos():
     materia = request.args.get("materia", "").strip()
     turma = request.args.get("turma", "").strip()
     categoria = request.args.get("categoria", "").strip()
+    situacao = request.args.get("situacao", "").strip()
     if turma and turma not in database.TURMAS_VALIDAS:
         return jsonify({"erro": "Turma inválida."}), 400
 
@@ -414,13 +442,21 @@ def listar_alunos():
     except ValueError as e:
         return jsonify({"erro": str(e)}), 400
 
-    sql += " ORDER BY a.nome COLLATE NOCASE ASC, r.materia COLLATE NOCASE ASC"
+    if categoria in ("eac_reprovados", "eac_pendentes"):
+        sql += " ORDER BY t.turma COLLATE NOCASE ASC, a.nome COLLATE NOCASE ASC"
+    else:
+        sql += " ORDER BY a.nome COLLATE NOCASE ASC, r.materia COLLATE NOCASE ASC"
 
     conn = database.get_connection()
     rows = conn.execute(sql, params).fetchall()
     conn.close()
 
     alunos = [calcular_resultado(row_to_dict(r)) for r in rows]
+    try:
+        alunos = filtrar_resultados_categoria(alunos, categoria)
+        alunos = filtrar_resultados_situacao(alunos, situacao)
+    except ValueError as e:
+        return jsonify({"erro": str(e)}), 400
     return jsonify(alunos)
 
 
@@ -726,6 +762,116 @@ def atualizar_aluno(aluno_id):
         conn.close()
 
 
+@app.route("/api/alunos/edicao-lote", methods=["POST"])
+def atualizar_alunos_em_lote():
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict):
+        return jsonify({"erro": "Envie os dados da edição em lote em formato JSON."}), 400
+
+    campos_permitidos = {
+        "ids", "nota1", "nota2", "nota3", "participou_eac", "nota_eac",
+    }
+    if set(dados) - campos_permitidos:
+        return jsonify({"erro": "A edição em lote contém campos desconhecidos."}), 400
+
+    ids = dados.get("ids")
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"erro": "Selecione pelo menos um registro."}), 400
+    if len(ids) > 2000:
+        return jsonify({"erro": "A edição em lote aceita no máximo 2.000 registros."}), 400
+    if any(isinstance(registro_id, bool) or not isinstance(registro_id, int) or registro_id < 1
+           for registro_id in ids):
+        return jsonify({"erro": "IDs de alunos inválidos."}), 400
+    ids = list(dict.fromkeys(ids))
+
+    try:
+        notas = {
+            campo: validar_nota_lote(campo, dados[campo])
+            for campo in ("nota1", "nota2", "nota3")
+            if campo in dados
+        }
+        participou_eac = dados.get("participou_eac")
+        if participou_eac is not None and not isinstance(participou_eac, bool):
+            raise ValueError("A participação na EAC deve ser verdadeira ou falsa.")
+        nota_eac = (
+            validar_nota_lote("nota_eac", dados["nota_eac"])
+            if "nota_eac" in dados
+            else None
+        )
+        if participou_eac is False and nota_eac is not None:
+            raise ValueError("Não informe nota da EAC ao marcar que não participou.")
+        if not notas and participou_eac is None and nota_eac is None:
+            raise ValueError("Informe pelo menos uma nota ou atualização da EAC.")
+    except ValueError as e:
+        return jsonify({"erro": str(e)}), 400
+
+    set_clauses = [f"{campo} = ?" for campo in notas]
+    valores = list(notas.values())
+    if participou_eac is not None:
+        set_clauses.append("participou_eac = ?")
+        valores.append(1 if participou_eac else 0)
+        if not participou_eac:
+            set_clauses.append("nota_eac = NULL")
+    elif nota_eac is not None:
+        set_clauses.append("participou_eac = 1")
+    if nota_eac is not None:
+        set_clauses.append("nota_eac = ?")
+        valores.append(nota_eac)
+    set_clauses.append("atualizado_em = datetime('now', 'localtime')")
+
+    conn = database.get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existentes = set()
+        for inicio in range(0, len(ids), 500):
+            lote_ids = ids[inicio:inicio + 500]
+            placeholders = ",".join("?" for _ in lote_ids)
+            existentes.update(
+                row["id"] for row in conn.execute(
+                    f"SELECT id FROM registros_academicos WHERE id IN ({placeholders})",
+                    lote_ids,
+                ).fetchall()
+            )
+        faltantes = [registro_id for registro_id in ids if registro_id not in existentes]
+        if faltantes:
+            conn.rollback()
+            return jsonify({"erro": "Um ou mais registros selecionados não foram encontrados."}), 404
+
+        atualizados = 0
+        for inicio in range(0, len(ids), 500):
+            lote_ids = ids[inicio:inicio + 500]
+            placeholders = ",".join("?" for _ in lote_ids)
+            cursor = conn.execute(
+                f"""
+                UPDATE registros_academicos
+                   SET {", ".join(set_clauses)}
+                 WHERE id IN ({placeholders})
+                """,
+                valores + lote_ids,
+            )
+            atualizados += cursor.rowcount
+        conn.commit()
+        return jsonify({"ok": True, "atualizados": atualizados})
+    except sqlite3.DatabaseError:
+        conn.rollback()
+        app.logger.exception("Falha ao atualizar registros acadêmicos em lote.")
+        return jsonify({"erro": "Não foi possível aplicar a edição em lote."}), 500
+    finally:
+        conn.close()
+
+
+def validar_nota_lote(campo, valor):
+    if isinstance(valor, bool):
+        raise ValueError(f"A nota {campo} deve ser um número entre 0 e 10.")
+    try:
+        nota = float(valor)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"A nota {campo} deve ser um número entre 0 e 10.") from e
+    if not 0 <= nota <= 10:
+        raise ValueError(f"A nota {campo} deve estar entre 0 e 10.")
+    return nota
+
+
 @app.route("/api/alunos/<int:aluno_id>/eac", methods=["PUT"])
 def registrar_eac(aluno_id):
     """Atalho só para lançar a nota da EAC (botão '+ EAC' da tela)."""
@@ -755,6 +901,91 @@ def registrar_eac(aluno_id):
     except (ValueError, TypeError) as e:
         conn.close()
         return jsonify({"erro": f"Nota inválida: {e}"}), 400
+
+
+@app.route("/api/eac/lista-salva", methods=["GET"])
+def obter_lista_eac_salva():
+    conn = database.get_connection()
+    rows = conn.execute(
+        f"""
+        {CONSULTA_REGISTROS}
+        JOIN eac_lista_salva AS lista ON lista.registro_id = r.id
+        ORDER BY t.turma COLLATE NOCASE, a.nome COLLATE NOCASE, r.materia COLLATE NOCASE
+        """
+    ).fetchall()
+    conn.close()
+    alunos = [calcular_resultado(row_to_dict(row)) for row in rows]
+    return jsonify({"total": len(alunos), "alunos": alunos})
+
+
+@app.route("/api/eac/lista-salva", methods=["PUT"])
+def salvar_lista_eac():
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict) or set(dados) != {"ids"}:
+        return jsonify({"erro": "Informe somente a lista de IDs selecionados."}), 400
+    ids = dados["ids"]
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"erro": "Selecione pelo menos um aluno que precise fazer a EAC."}), 400
+    if len(ids) > 2000:
+        return jsonify({"erro": "A lista aceita no máximo 2.000 registros."}), 400
+    if any(isinstance(registro_id, bool) or not isinstance(registro_id, int) or registro_id < 1
+           for registro_id in ids):
+        return jsonify({"erro": "IDs de alunos inválidos."}), 400
+    ids = list(dict.fromkeys(ids))
+
+    conn = database.get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        registros = {}
+        for inicio in range(0, len(ids), 500):
+            lote_ids = ids[inicio:inicio + 500]
+            placeholders = ",".join("?" for _ in lote_ids)
+            rows = conn.execute(
+                f"{CONSULTA_REGISTROS} WHERE r.id IN ({placeholders})",
+                lote_ids,
+            ).fetchall()
+            for row in rows:
+                registro = calcular_resultado(row_to_dict(row))
+                registros[registro["id"]] = registro
+
+        if len(registros) != len(ids):
+            conn.rollback()
+            return jsonify({"erro": "Um ou mais registros selecionados não foram encontrados."}), 404
+        if any(registro["participou_eac"] for registro in registros.values()):
+            conn.rollback()
+            return jsonify({
+                "erro": "A lista só pode conter alunos que ainda não realizaram a EAC."
+            }), 409
+
+        conn.execute("DELETE FROM eac_lista_salva")
+        conn.executemany(
+            "INSERT INTO eac_lista_salva (registro_id) VALUES (?)",
+            [(registro_id,) for registro_id in ids],
+        )
+        conn.commit()
+        return jsonify({"ok": True, "total": len(ids)})
+    except sqlite3.DatabaseError:
+        conn.rollback()
+        app.logger.exception("Falha ao salvar a lista de EAC.")
+        return jsonify({"erro": "Não foi possível salvar a lista de EAC."}), 500
+    finally:
+        conn.close()
+
+
+@app.route("/api/eac/lista-salva", methods=["DELETE"])
+def limpar_lista_eac_salva():
+    conn = database.get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        removidos = conn.execute("DELETE FROM eac_lista_salva").rowcount
+        conn.commit()
+        return jsonify({"ok": True, "removidos": removidos})
+    except sqlite3.DatabaseError:
+        conn.rollback()
+        app.logger.exception("Falha ao limpar a lista salva de EAC.")
+        return jsonify({"erro": "Não foi possível limpar a lista de EAC."}), 500
+    finally:
+        conn.close()
 
 
 @app.route("/api/alunos/<int:aluno_id>", methods=["DELETE"])
@@ -824,14 +1055,19 @@ def listar_pareceres():
 
 @app.route("/api/estatisticas", methods=["GET"])
 def estatisticas():
+    busca = request.args.get("busca", "").strip()
     materia = request.args.get("materia", "").strip()
     turma = request.args.get("turma", "").strip()
     categoria = request.args.get("categoria", "").strip()
+    situacao = request.args.get("situacao", "").strip()
     if turma and turma not in database.TURMAS_VALIDAS:
         return jsonify({"erro": "Turma inválida."}), 400
 
     sql = f"{CONSULTA_REGISTROS} WHERE 1=1"
     params = []
+    if busca:
+        sql += " AND a.nome LIKE ?"
+        params.append(f"%{busca}%")
     if materia:
         sql += " AND r.materia = ?"
         params.append(materia)
@@ -849,6 +1085,11 @@ def estatisticas():
     conn.close()
 
     alunos = [calcular_resultado(row_to_dict(r)) for r in rows]
+    try:
+        alunos = filtrar_resultados_categoria(alunos, categoria)
+        alunos = filtrar_resultados_situacao(alunos, situacao)
+    except ValueError as e:
+        return jsonify({"erro": str(e)}), 400
     total = len(alunos)
     completos = [a for a in alunos if a["completo"]]
     incompletos = total - len(completos)
@@ -881,109 +1122,379 @@ def exportar_pdf():
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
-    ids = request.args.getlist("id")
-    if ids:
+    categoria = request.args.get("categoria", "").strip()
+    if categoria == "eac_lista_salva":
+        conn = database.get_connection()
+        ids = [
+            row["registro_id"]
+            for row in conn.execute(
+                "SELECT registro_id FROM eac_lista_salva ORDER BY salvo_em, registro_id"
+            ).fetchall()
+        ]
+        conn.close()
+        if not ids:
+            ids = [0]
+    else:
+        ids = request.args.getlist("id")
+    if ids and categoria != "eac_lista_salva":
         try:
             ids = list(dict.fromkeys(int(aluno_id) for aluno_id in ids))
         except ValueError:
             return jsonify({"erro": "IDs de alunos inválidos."}), 400
         if any(aluno_id < 1 for aluno_id in ids):
             return jsonify({"erro": "IDs de alunos inválidos."}), 400
-        placeholders = ", ".join("?" for _ in ids)
-        sql = (
-            f"{CONSULTA_REGISTROS} WHERE r.id IN ({placeholders}) "
-            "ORDER BY a.nome COLLATE NOCASE ASC, r.materia COLLATE NOCASE ASC"
-        )
-        params = ids
-    else:
-        busca = request.args.get("busca", "").strip()
-        materia = request.args.get("materia", "").strip()
-        turma = request.args.get("turma", "").strip()
-        categoria = request.args.get("categoria", "").strip()
-        if turma and turma not in database.TURMAS_VALIDAS:
-            return jsonify({"erro": "Turma inválida."}), 400
+    busca = request.args.get("busca", "").strip()
+    materia = request.args.get("materia", "").strip()
+    turma = request.args.get("turma", "").strip()
+    situacao = request.args.get("situacao", "").strip()
+    if turma and turma not in database.TURMAS_VALIDAS:
+        return jsonify({"erro": "Turma inválida."}), 400
 
-        sql = f"{CONSULTA_REGISTROS} WHERE 1=1"
-        params = []
-        if busca:
-            sql += " AND a.nome LIKE ?"
-            params.append(f"%{busca}%")
-        if materia:
-            sql += " AND r.materia = ?"
-            params.append(materia)
-        if turma:
-            sql += " AND t.turma = ?"
-            params.append(turma)
+    sql = f"{CONSULTA_REGISTROS} WHERE 1=1"
+    params = []
+    if ids:
+        placeholders = ", ".join("?" for _ in ids)
+        sql += f" AND r.id IN ({placeholders})"
+        params.extend(ids)
+    if busca:
+        sql += " AND a.nome LIKE ?"
+        params.append(f"%{busca}%")
+    if materia:
+        sql += " AND r.materia = ?"
+        params.append(materia)
+    if turma:
+        sql += " AND t.turma = ?"
+        params.append(turma)
+    if categoria != "eac_lista_salva":
         try:
             sql = adicionar_filtro_categoria(sql, params, categoria)
         except ValueError as e:
             return jsonify({"erro": str(e)}), 400
+    if categoria in ("eac_reprovados", "eac_pendentes", "eac_lista_salva"):
+        sql += " ORDER BY t.turma COLLATE NOCASE ASC, a.nome COLLATE NOCASE ASC"
+    else:
         sql += " ORDER BY a.nome COLLATE NOCASE ASC, r.materia COLLATE NOCASE ASC"
 
     conn = database.get_connection()
     rows = conn.execute(sql, params).fetchall()
     conn.close()
     alunos = [calcular_resultado(row_to_dict(r)) for r in rows]
+    try:
+        alunos = filtrar_resultados_categoria(alunos, categoria)
+        alunos = filtrar_resultados_situacao(alunos, situacao)
+    except ValueError as e:
+        return jsonify({"erro": str(e)}), 400
 
     buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4),
-                             topMargin=1.5 * cm, bottomMargin=1.5 * cm)
+    relatorio_eac = categoria in ("eac_reprovados", "eac_pendentes", "eac_lista_salva")
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4 if relatorio_eac else landscape(A4),
+        leftMargin=1 * cm,
+        rightMargin=1 * cm,
+        topMargin=1.2 * cm,
+        bottomMargin=1.2 * cm,
+    )
     styles = getSampleStyleSheet()
-    elementos = [
-        Paragraph("Média Escolar — Resultados dos Alunos", styles["Title"]),
-        Spacer(1, 0.3 * cm),
-    ]
-
-    cabecalho = ["Nome", "Chamada", "Turma", "Matéria", "N1", "N2", "N3",
-                 "Média Anual", "EAC", "Média Final", "Situação", "Parecer", "Data"]
     estilo_celula = ParagraphStyle(
         "PdfCell",
         parent=styles["BodyText"],
         fontSize=8,
         leading=9,
     )
-
-    def celula_texto(valor):
-        return Paragraph(escape(str(valor)), estilo_celula)
-
-    dados_tabela: list[list[Paragraph]] = [
-        [celula_texto(valor) for valor in cabecalho]
-    ]
-    for a in alunos:
-        dados_tabela.append([
-            celula_texto(a["nome"]),
-            celula_texto(a["numero_chamada"] or "—"),
-            celula_texto(a["turma"]),
-            celula_texto(a["materia"]),
-            celula_texto(f'{a["nota1"]:.2f}'),
-            celula_texto(f'{a["nota2"]:.2f}'),
-            celula_texto(f'{a["nota3"]:.2f}'),
-            celula_texto(f'{a["media_anual"]:.2f}'),
-            celula_texto(f'{a["nota_eac"]:.2f}' if a["nota_eac"] is not None else "—"),
-            celula_texto(f'{a["media_final"]:.2f}'), celula_texto(a["situacao"]),
-            celula_texto(a.get("parecer") or "—"), celula_texto(a.get("data_situacao") or "—"),
-        ])
-
-    tabela = Table(
-        dados_tabela,
-        colWidths=[105, 48, 47, 65, 30, 30, 30, 47, 30, 47, 58, 90, 55],
-        repeatRows=1,
+    estilo_celula_eac = ParagraphStyle(
+        "EacPdfCell",
+        parent=styles["BodyText"],
+        fontSize=9,
+        leading=11,
     )
-    tabela.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f2a3d")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.lightgrey),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f5f7f8")]),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ALIGN", (4, 1), (9, -1), "CENTER"),
-    ]))
-    elementos.append(tabela)
+
+    def celula_texto(valor, estilo=estilo_celula):
+        return Paragraph(escape(str(valor)), estilo)
+
+    def celula_texto_eac(valor):
+        return celula_texto(valor, estilo_celula_eac)
+
+    if relatorio_eac:
+        estilo_titulo_eac = ParagraphStyle(
+            "EacReportTitle",
+            parent=styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=18,
+            leading=22,
+            textColor=colors.HexColor("#15324b"),
+            alignment=0,
+            spaceAfter=6,
+        )
+        estilo_intro_eac = ParagraphStyle(
+            "EacReportIntro",
+            parent=styles["BodyText"],
+            fontSize=10,
+            leading=13,
+            textColor=colors.HexColor("#425466"),
+            spaceAfter=12,
+        )
+        estilo_turma_eac = ParagraphStyle(
+            "EacReportClass",
+            parent=styles["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=15,
+            textColor=colors.HexColor("#15324b"),
+            backColor=colors.HexColor("#e8f1f8"),
+            borderPadding=(6, 8, 6, 8),
+            spaceBefore=5,
+            spaceAfter=6,
+        )
+        estilo_cabecalho_eac = ParagraphStyle(
+            "EacReportHeader",
+            parent=estilo_celula,
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            leading=10,
+            textColor=colors.HexColor("#15324b"),
+            alignment=1,
+        )
+        pendentes_eac = categoria == "eac_pendentes"
+        lista_eac_salva = categoria == "eac_lista_salva"
+        titulo_eac = {
+            "eac_pendentes": "Relatório de alunos que não fizeram a EAC",
+            "eac_lista_salva": "Lista de alunos que não fizeram a prova do EAC",
+            "eac_reprovados": "Relatório de alunos sem aprovação após EAC",
+        }[categoria]
+        observacao_eac = {
+            "eac_pendentes": "Alunos sem registro de participação. A situação anual pode ser filtrada na tela.",
+            "eac_lista_salva": "Relação dos alunos selecionados que não realizaram a prova de EAC/recuperação.",
+            "eac_reprovados": "Observação: Aluno ou aluna reprovada.",
+        }[categoria]
+        elementos = [
+            Paragraph(titulo_eac, estilo_titulo_eac),
+            Paragraph(
+                observacao_eac,
+                estilo_intro_eac,
+            ),
+            Paragraph(
+                f"Total de estudantes: {len(alunos)}",
+                estilo_intro_eac,
+            ),
+        ]
+        alunos_por_turma = {}
+        for aluno in alunos:
+            alunos_por_turma.setdefault(aluno["turma"], []).append(aluno)
+
+        if pendentes_eac:
+            cabecalho = [
+                "Chamada", "Aluno(a)", "Matéria", "Situação anual", "Média atual",
+                "Mínimo", "Pontos faltantes",
+            ]
+        elif lista_eac_salva:
+            cabecalho = [
+                "Chamada", "Aluno(a)", "Matéria", "Situação", "Média final",
+                "Nota EAC",
+            ]
+        else:
+            cabecalho = [
+                "Chamada", "Aluno(a)", "Matéria", "Nota EAC", "Média final",
+                "Mínimo", "Observação",
+            ]
+        for turma in sorted(alunos_por_turma, key=str.casefold):
+            alunos_turma = alunos_por_turma[turma]
+            elementos.append(Paragraph(
+                f"Turma {escape(turma)}",
+                estilo_turma_eac,
+            ))
+            dados_tabela: list[list[Paragraph]] = [[
+                Paragraph(escape(valor), estilo_cabecalho_eac)
+                for valor in cabecalho
+            ]]
+            for aluno in alunos_turma:
+                if pendentes_eac:
+                    dados_tabela.append([
+                        celula_texto_eac(aluno["numero_chamada"] or "—"),
+                        celula_texto_eac(aluno["nome"]),
+                        celula_texto_eac(aluno["materia"]),
+                        celula_texto_eac(aluno["situacao"]),
+                        celula_texto_eac(f'{aluno["media_final"]:.2f}'.replace(".", ",")),
+                        celula_texto_eac(f'{aluno["media_minima"]:.2f}'.replace(".", ",")),
+                        celula_texto_eac(
+                            f'{aluno["pontos_faltantes"]:.2f}'.replace(".", ",")
+                            if aluno["pontos_faltantes"] is not None
+                            else "—"
+                        ),
+                    ])
+                elif lista_eac_salva:
+                    dados_tabela.append([
+                        celula_texto_eac(aluno["numero_chamada"] or "—"),
+                        celula_texto_eac(aluno["nome"]),
+                        celula_texto_eac(aluno["materia"]),
+                        celula_texto_eac(aluno["situacao"]),
+                        celula_texto_eac(f'{aluno["media_final"]:.2f}'.replace(".", ",")),
+                        celula_texto_eac(
+                            f'{aluno["nota_eac"]:.2f}'.replace(".", ",")
+                            if aluno["nota_eac"] is not None and aluno["nota_eac"] > 0
+                            else "—"
+                        ),
+                    ])
+                else:
+                    dados_tabela.append([
+                        celula_texto_eac(aluno["numero_chamada"] or "—"),
+                        celula_texto_eac(aluno["nome"]),
+                        celula_texto_eac(aluno["materia"]),
+                        celula_texto_eac(
+                            f'{aluno["nota_eac"]:.2f}'.replace(".", ",")
+                            if aluno["nota_eac"] is not None and aluno["nota_eac"] > 0
+                            else "—"
+                        ),
+                        celula_texto_eac(f'{aluno["media_final"]:.2f}'.replace(".", ",")),
+                        celula_texto_eac(f'{aluno["media_minima"]:.2f}'.replace(".", ",")),
+                        celula_texto_eac("Aluno ou aluna reprovada"),
+                    ])
+
+            tabela = Table(
+                dados_tabela,
+                colWidths=(
+                    [50, 120, 75, 75, 65, 55, 70]
+                    if pendentes_eac
+                    else [55, 155, 95, 75, 75, 65]
+                    if lista_eac_salva
+                    else [55, 125, 75, 52, 64, 55, 110]
+                ),
+                repeatRows=1,
+            )
+            tabela.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5edf4")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5df")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f5f8fb")]),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ALIGN", (0, 1), (0, -1), "CENTER"),
+                ("ALIGN", (3, 1), (5, -1), "CENTER"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+            ]))
+            elementos.append(tabela)
+            elementos.append(Spacer(1, 0.3 * cm))
+    else:
+        estilo_titulo_relatorio = ParagraphStyle(
+            "ResultsReportTitle",
+            parent=styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=18,
+            leading=22,
+            textColor=colors.HexColor("#15324b"),
+            alignment=0,
+            spaceAfter=8,
+        )
+        estilo_turma_relatorio = ParagraphStyle(
+            "ResultsReportClass",
+            parent=styles["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=15,
+            textColor=colors.HexColor("#15324b"),
+            backColor=colors.HexColor("#e8f1f8"),
+            borderPadding=(6, 8, 6, 8),
+            spaceBefore=5,
+            spaceAfter=6,
+        )
+        estilo_cabecalho_relatorio = ParagraphStyle(
+            "ResultsReportHeader",
+            parent=estilo_celula,
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            leading=10,
+            textColor=colors.HexColor("#15324b"),
+            alignment=1,
+        )
+        elementos = [
+            Paragraph("Média Escolar — Resultados dos Alunos", estilo_titulo_relatorio),
+            Paragraph(f"Total de estudantes: {len(alunos)}", styles["BodyText"]),
+            Spacer(1, 0.2 * cm),
+        ]
+        alunos_por_turma = {}
+        for aluno in alunos:
+            alunos_por_turma.setdefault(aluno["turma"], []).append(aluno)
+
+        cabecalho = [
+            "Nome", "Chamada", "Matéria", "N1", "N2", "N3", "Média anual",
+            "EAC", "Média final", "Situação", "Parecer", "Data", "Observação",
+        ]
+        for turma in sorted(alunos_por_turma, key=str.casefold):
+            alunos_turma = sorted(
+                alunos_por_turma[turma],
+                key=lambda aluno: (aluno["materia"].casefold(), aluno["nome"].casefold()),
+            )
+            elementos.append(Paragraph(
+                f"Turma {escape(turma)}",
+                estilo_turma_relatorio,
+            ))
+            dados_tabela: list[list[Paragraph]] = [[
+                Paragraph(escape(valor), estilo_cabecalho_relatorio)
+                for valor in cabecalho
+            ]]
+            for aluno in alunos_turma:
+                dados_tabela.append([
+                    celula_texto(aluno["nome"]),
+                    celula_texto(aluno["numero_chamada"] or "—"),
+                    celula_texto(aluno["materia"]),
+                    celula_texto(
+                        f'{aluno["nota1"]:.2f}'.replace(".", ",")
+                        if aluno["nota1"] > 0 else "—"
+                    ),
+                    celula_texto(
+                        f'{aluno["nota2"]:.2f}'.replace(".", ",")
+                        if aluno["nota2"] > 0 else "—"
+                    ),
+                    celula_texto(
+                        f'{aluno["nota3"]:.2f}'.replace(".", ",")
+                        if aluno["nota3"] > 0 else "—"
+                    ),
+                    celula_texto(f'{aluno["media_anual"]:.2f}'.replace(".", ",")),
+                    celula_texto(
+                        f'{aluno["nota_eac"]:.2f}'.replace(".", ",")
+                        if aluno["nota_eac"] is not None and aluno["nota_eac"] > 0
+                        else "—"
+                    ),
+                    celula_texto(f'{aluno["media_final"]:.2f}'.replace(".", ",")),
+                    celula_texto(aluno["situacao"]),
+                    celula_texto(aluno.get("parecer") or "—"),
+                    celula_texto(aluno.get("data_situacao") or "—"),
+                    celula_texto(
+                        "Aluno ou aluna reprovada"
+                        if aluno["situacao"] == "Reprovado" else "—"
+                    ),
+                ])
+
+            tabela = Table(
+                dados_tabela,
+                colWidths=[110, 60, 80, 35, 35, 35, 55, 35, 55, 55, 75, 45, 105],
+                repeatRows=1,
+            )
+            tabela.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5edf4")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5df")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f5f8fb")]),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ALIGN", (1, 1), (1, -1), "CENTER"),
+                ("ALIGN", (3, 1), (8, -1), "CENTER"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            elementos.append(tabela)
+            elementos.append(Spacer(1, 0.3 * cm))
     doc.build(elementos)
     buffer.seek(0)
 
+    nome_arquivo = (
+        "lista_eac_salva.pdf" if categoria == "eac_lista_salva"
+        else "alunos_sem_eac.pdf" if categoria == "eac_pendentes"
+        else "resultados_alunos.pdf"
+    )
     return send_file(buffer, mimetype="application/pdf",
-                      as_attachment=True, download_name="resultados_alunos.pdf")
+                      as_attachment=True, download_name=nome_arquivo)
 
 
 # ----------------------------------------------------------------------

@@ -13,7 +13,7 @@ from pathlib import Path
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "media_escolar.db")
 BACKUP_DIR = os.path.join(os.path.dirname(DB_PATH), "backups")
 BACKUP_ID_PATTERN = re.compile(r"media_escolar_[0-9]{8}_[0-9]{6}_[0-9a-f]{8}\.db")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def get_connection():
@@ -107,7 +107,8 @@ def validate_backup(path):
             if not integrity or integrity[0] != "ok":
                 raise ValueError("A cópia de segurança está corrompida.")
 
-            if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (2, SCHEMA_VERSION):
                 raise ValueError("A versão da cópia de segurança não é compatível.")
 
             required_columns = {
@@ -119,6 +120,8 @@ def validate_backup(path):
                     "data_situacao",
                 },
             }
+            if version >= 3:
+                required_columns["eac_lista_salva"] = {"registro_id", "salvo_em"}
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -181,6 +184,7 @@ def restore_database(path):
         if destination is not None:
             destination.close()
         source.close()
+    init_db()
 
 
 # Opções fixas de classificação (parecer). O professor só escolhe uma opção
@@ -191,6 +195,7 @@ PARECER_OPCOES = [
     "Insatisfatório",
     "Parecer",
     "Aluno(a) transferido(a)",
+    "Não optante",
     "Matriculado(a)",
 ]
 
@@ -242,7 +247,7 @@ def init_db():
                 ON registros_academicos(turma_aluno_id, materia)
             """
         )
-        cur.execute("PRAGMA user_version = 2")
+        cur.execute("PRAGMA user_version = {}".format(SCHEMA_VERSION))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -290,6 +295,15 @@ def _criar_tabelas_normalizadas(cur):
             data_situacao   TEXT,
             criado_em       TEXT    DEFAULT (datetime('now', 'localtime')),
             atualizado_em   TEXT    DEFAULT (datetime('now', 'localtime'))
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS eac_lista_salva (
+            registro_id INTEGER PRIMARY KEY
+                REFERENCES registros_academicos(id) ON DELETE CASCADE,
+            salvo_em TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         )
         """
     )

@@ -207,16 +207,24 @@
           <h5 class="mb-3">Resultados dos alunos</h5>
 
           <div class="d-flex flex-wrap gap-2 mb-2">
-            <input type="text" class="form-control flex-grow-1" id="busca" placeholder="Buscar por nome...">
+            <input type="search" class="form-control flex-grow-1" id="busca" placeholder="Buscar aluno por nome..." aria-label="Buscar aluno por nome">
             <select class="form-select w-auto" id="filtro-materia">
               <option value="">Todas as matérias</option>
             </select>
             <select class="form-select w-auto" id="filtro-turma">
               <option value="">Todas as turmas</option>
             </select>
+            <select class="form-select w-auto" id="filtro-situacao" aria-label="Filtrar por situação">
+              <option value="">Todas as situações</option>
+              <option value="Aprovado">Aprovado</option>
+              <option value="Reprovado">Reprovado</option>
+              <option value="Incompleto">Notas pendentes</option>
+            </select>
             <select class="form-select w-auto" id="filtro-categoria" aria-label="Filtrar por categoria">
               <option value="">Todas as categorias</option>
               <option value="eac">EAC / recuperação</option>
+              <option value="eac_pendentes">Não fizeram a EAC</option>
+              <option value="eac_reprovados">EAC sem aprovação</option>
               <option value="parecer">Com parecer</option>
               <option value="transferidos">Transferidos</option>
               <option value="matriculados">Matriculados</option>
@@ -231,8 +239,32 @@
             </label>
             <span class="text-muted" id="contagem-selecionados">0 selecionados</span>
             <button type="button" class="btn btn-link btn-sm p-0" id="limpar-selecao" disabled>Limpar seleção</button>
+            <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-edicao-lote"
+                    data-bs-toggle="modal" data-bs-target="#edicao-lote-modal" disabled>
+              Editar selecionados
+            </button>
           </div>
           <div class="small text-muted mb-2">Com marcações, o PDF inclui apenas os alunos selecionados; sem marcações, usa os filtros.</div>
+          <div class="d-none align-items-center gap-2 flex-wrap mb-2" id="eac-lista-controles">
+            <span><strong>Lista EAC salva:</strong> <span id="eac-lista-total">0</span> registro(s)</span>
+            <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-salvar-lista-eac" disabled>
+              Salvar seleção atual
+            </button>
+            <button type="button" class="btn btn-outline-dark-navy btn-sm" id="btn-pdf-lista-eac" disabled>
+              Baixar PDF da lista salva
+            </button>
+            <button type="button" class="btn btn-outline-danger btn-sm" id="btn-limpar-lista-eac" disabled>
+              Limpar lista salva
+            </button>
+            <details class="small w-100" id="eac-lista-detalhes">
+              <summary>Ver alunos salvos</summary>
+              <ul class="mb-1 mt-1" id="eac-lista-alunos"></ul>
+            </details>
+            <span class="small text-muted" id="eac-lista-status" role="status" aria-live="polite"></span>
+            <span class="small text-muted d-none" id="eac-lista-aviso-substituicao">
+              Salvar a seleção atual substitui a lista salva.
+            </span>
+          </div>
           <div class="small text-muted mb-2"><span id="contagem-resultado">0 alunos encontrados</span></div>
 
           <div id="grupos-materia"></div>
@@ -240,6 +272,57 @@
       </div>
     </div>
   </main>
+</div>
+
+<div class="modal fade" id="edicao-lote-modal" tabindex="-1" aria-labelledby="edicao-lote-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form id="form-edicao-lote">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title" id="edicao-lote-title">Editar alunos selecionados</h5>
+            <div class="small text-muted"><span id="edicao-lote-contagem">0</span> registro(s)</div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted">Preencha somente os campos que deseja alterar. Campos vazios preservam os valores atuais; nota 0 fica como pendente.</p>
+          <div class="row g-2 mb-3">
+            <div class="col-4">
+              <label class="form-label" for="lote-nota1">1º trimestre</label>
+              <input type="number" class="form-control text-center" id="lote-nota1" min="0" max="10" step="0.1" placeholder="Sem alteração">
+            </div>
+            <div class="col-4">
+              <label class="form-label" for="lote-nota2">2º trimestre</label>
+              <input type="number" class="form-control text-center" id="lote-nota2" min="0" max="10" step="0.1" placeholder="Sem alteração">
+            </div>
+            <div class="col-4">
+              <label class="form-label" for="lote-nota3">3º trimestre</label>
+              <input type="number" class="form-control text-center" id="lote-nota3" min="0" max="10" step="0.1" placeholder="Sem alteração">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="lote-participou-eac">Participação na EAC</label>
+            <select class="form-select" id="lote-participou-eac">
+              <option value="">Não alterar</option>
+              <option value="sim">Marcar como participou</option>
+              <option value="nao">Marcar como não participou</option>
+            </select>
+          </div>
+          <div class="mb-2">
+            <label class="form-label" for="lote-nota-eac">Nota da EAC</label>
+            <input type="number" class="form-control" id="lote-nota-eac" min="0" max="10" step="0.1" placeholder="Sem alteração">
+            <div class="small text-muted mt-1">Informar uma nota também marca participação. Marcar “não participou” remove a nota EAC existente.</div>
+          </div>
+          <div class="small mt-3" id="edicao-lote-status" role="status" aria-live="polite"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-dark-navy" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-dark-navy" id="btn-aplicar-edicao-lote">Aplicar alterações</button>
+        </div>
+      </form>
+    </div>
+  </div>
 </div>
 
 <div class="modal fade" id="import-modal" tabindex="-1" aria-labelledby="import-modal-title" aria-hidden="true">
